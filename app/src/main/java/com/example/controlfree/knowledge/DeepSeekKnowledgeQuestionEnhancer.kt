@@ -25,7 +25,7 @@ internal class DeepSeekKnowledgeQuestionEnhancer internal constructor(
 ) : KnowledgeQuestionEnhancer {
     internal constructor(
         apiKeyStore: AiApiKeyStore,
-        gateway: DeepSeekGateway = DeepSeekClient.getInstance()
+        gateway: DeepSeekGateway
     ) : this(
         apiKeyReader = { withContext(Dispatchers.IO) { apiKeyStore.read() } },
         gateway = gateway

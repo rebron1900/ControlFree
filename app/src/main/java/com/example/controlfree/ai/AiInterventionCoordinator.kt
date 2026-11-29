@@ -134,7 +134,7 @@ internal class AiInterventionCoordinator internal constructor(
             return AiInterventionCoordinator(
                 preferences = AiCompanionPreferences.getInstance(context),
                 apiKeyStore = AiApiKeyStore.getInstance(context),
-                deepSeekGateway = DeepSeekClient.getInstance()
+                deepSeekGateway = DeepSeekClient.getInstance(context.applicationContext)
             )
         }
     }

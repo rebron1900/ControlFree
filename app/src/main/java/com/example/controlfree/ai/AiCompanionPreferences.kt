@@ -52,11 +52,37 @@ internal class AiCompanionPreferences internal constructor(
         false
     }
 
+    fun getAiBaseUrl(): String = try {
+        preferences.getString(KEY_AI_BASE_URL, AiServiceConfig.DEFAULT_BASE_URL)
+            ?: AiServiceConfig.DEFAULT_BASE_URL
+    } catch (_: RuntimeException) {
+        AiServiceConfig.DEFAULT_BASE_URL
+    }
+
+    fun getAiModel(): String = try {
+        preferences.getString(KEY_AI_MODEL, AiServiceConfig.DEFAULT_MODEL)
+            ?: AiServiceConfig.DEFAULT_MODEL
+    } catch (_: RuntimeException) {
+        AiServiceConfig.DEFAULT_MODEL
+    }
+
+    fun saveAiService(baseUrl: String, model: String): Boolean = try {
+        preferences.edit()
+            .putString(KEY_AI_BASE_URL, baseUrl)
+            .putString(KEY_AI_MODEL, model)
+            .apply()
+        true
+    } catch (_: RuntimeException) {
+        false
+    }
+
     companion object {
         internal const val PREFERENCES_NAME = "control_free_ai_companion"
         private const val KEY_COMPANION_ENABLED = "companion_enabled"
         private const val KEY_LOCK_CHAT_ENABLED = "lock_chat_enabled"
         private const val KEY_PET_PERSONALITY = "pet_personality"
+        private const val KEY_AI_BASE_URL = "ai_base_url"
+        private const val KEY_AI_MODEL = "ai_model"
 
         @Volatile
         private var instance: AiCompanionPreferences? = null

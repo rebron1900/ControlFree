@@ -24,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,6 +59,7 @@ import com.example.controlfree.theme.BrandColors
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -79,6 +81,7 @@ internal fun CloudSyncSettingsCard(modifier: Modifier = Modifier) {
     var baseUrl by remember { mutableStateOf(initialConfig.baseUrl) }
     var deviceId by remember { mutableStateOf(initialConfig.deviceId) }
     var intervalMinutes by remember { mutableStateOf(initialConfig.intervalMinutes) }
+    var intervalInput by remember { mutableStateOf(initialConfig.intervalMinutes.toString()) }
     var wifiOnly by remember { mutableStateOf(initialConfig.wifiOnly) }
     var tokenInput by remember { mutableStateOf("") }
     var showToken by remember { mutableStateOf(false) }
@@ -103,6 +106,16 @@ internal fun CloudSyncSettingsCard(modifier: Modifier = Modifier) {
             message = "同步周期需在 15 分钟到 24 小时之间"
             return
         }
+        val manualInterval = if (intervalInput.isBlank()) {
+            intervalMinutes
+        } else {
+            intervalInput.toIntOrNull()
+        }
+        if (manualInterval == null || !CloudSyncConfigRules.isValidInterval(manualInterval)) {
+            message = "同步周期需在 15 分钟到 24 小时之间，可直接输入分钟数"
+            return
+        }
+        intervalMinutes = manualInterval
         val newToken = tokenInput.trim().takeIf(String::isNotEmpty)
         if (newToken != null && CloudSyncConfigRules.normalizeToken(newToken) == null) {
             message = "token 至少 32 个可见字符（不能有空格）"
@@ -307,25 +320,76 @@ internal fun CloudSyncSettingsCard(modifier: Modifier = Modifier) {
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    "上传周期",
-                    color = BrandColors.TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "上传周期",
+                        color = BrandColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        CloudSyncConfigRules.intervalLabel(intervalMinutes),
+                        color = BrandColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                Slider(
+                    value = intervalMinutes.toFloat(),
+                    onValueChange = { value ->
+                        val minutes = value.roundToInt()
+                        intervalMinutes = minutes
+                        intervalInput = minutes.toString()
+                    },
+                    valueRange = CloudSyncConfigRules.MIN_INTERVAL_MINUTES.toFloat()..
+                        CloudSyncConfigRules.MAX_INTERVAL_MINUTES.toFloat(),
+                    enabled = !isBusy
                 )
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     CloudSyncConfigRules.INTERVAL_OPTIONS.forEach { option ->
                         FilterChip(
                             selected = intervalMinutes == option,
                             enabled = !isBusy,
-                            onClick = { intervalMinutes = option },
+                            onClick = {
+                                intervalMinutes = option
+                                intervalInput = option.toString()
+                            },
                             label = { Text(CloudSyncConfigRules.intervalLabel(option)) }
                         )
                     }
+                    OutlinedTextField(
+                        value = intervalInput,
+                        onValueChange = { value ->
+                            val digits = value.filter(Char::isDigit).take(4)
+                            intervalInput = digits
+                            digits.toIntOrNull()?.let { minutes ->
+                                if (CloudSyncConfigRules.isValidInterval(minutes)) {
+                                    intervalMinutes = minutes
+                                }
+                            }
+                        },
+                        enabled = !isBusy,
+                        label = { Text("分钟") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done
+                        ),
+                        modifier = Modifier.width(112.dp).testTag("cloud_sync_interval_input")
+                    )
                 }
+                Text(
+                    "最短 15 分钟（系统周期下限），最长 24 小时；拖杆或直接输入均可。",
+                    color = BrandColors.TextSecondary,
+                    fontSize = 11.sp
+                )
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {

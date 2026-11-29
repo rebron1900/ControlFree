@@ -148,7 +148,7 @@ internal class ProductivityAiCoordinator internal constructor(
                             AiApiKeyStore.getInstance(context.applicationContext).read()
                         }
                     },
-                    gateway = DeepSeekClient.getInstance()
+                    gateway = DeepSeekClient.getInstance(context.applicationContext)
                 ).also { instance = it }
             }
     }

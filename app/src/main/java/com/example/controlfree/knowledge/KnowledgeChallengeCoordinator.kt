@@ -171,7 +171,7 @@ internal class KnowledgeChallengeCoordinator internal constructor(
             val fallbackEngine = KnowledgeChallengeEngine()
             val enhancer = DeepSeekKnowledgeQuestionEnhancer(
                 apiKeyStore = AiApiKeyStore.getInstance(context),
-                gateway = DeepSeekClient.getInstance()
+                gateway = DeepSeekClient.getInstance(context.applicationContext)
             )
             val bankRepository = AndroidKnowledgeBankRepository.getInstance(context)
             return KnowledgeChallengeCoordinator(

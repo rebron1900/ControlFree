@@ -1446,7 +1446,7 @@ fun MainScreen(
                                                         verticalArrangement = Arrangement.spacedBy(16.dp)
                                                     ) {
                                                         AiCompanionSettingsCard()
-                                                        AiApiKeySettingsCard()
+                                                        AiServiceSettingsCard()
                                                     }
                                                     Spacer(modifier = Modifier.weight(1f))
                                                 }
@@ -1521,7 +1521,7 @@ fun MainScreen(
                                             }
                                             SettingsSubTab.AI_PET -> {
                                                 AiCompanionSettingsCard()
-                                                AiApiKeySettingsCard()
+                                                AiServiceSettingsCard()
                                             }
                                             SettingsSubTab.QUESTION_BANK -> {
                                                 ChallengeUnlockSettingsCard()

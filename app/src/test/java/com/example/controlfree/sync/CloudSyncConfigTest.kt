@@ -2,6 +2,7 @@ package com.example.controlfree.sync
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CloudSyncConfigTest {
@@ -40,6 +41,15 @@ class CloudSyncConfigTest {
     }
 
     @Test
+    fun `上传周期允许任意 15 到 1440 分钟`() {
+        assertTrue(CloudSyncConfigRules.isValidInterval(15))
+        assertTrue(CloudSyncConfigRules.isValidInterval(37))
+        assertTrue(CloudSyncConfigRules.isValidInterval(1_440))
+        assertTrue(!CloudSyncConfigRules.isValidInterval(14))
+        assertTrue(!CloudSyncConfigRules.isValidInterval(1_441))
+    }
+
+    
     fun `token 至少 32 个可见字符`() {
         assertEquals("a".repeat(32), CloudSyncConfigRules.normalizeToken("a".repeat(32)))
         assertNull(CloudSyncConfigRules.normalizeToken("a".repeat(31)))

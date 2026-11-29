@@ -5,7 +5,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -16,16 +15,24 @@ internal fun interface DeepSeekGateway {
     suspend fun complete(apiKey: String, requestBody: String): DeepSeekCallResult
 }
 
-/** 固定 DeepSeek HTTPS 端点的最小客户端；不接受动态 URL，也不跟随重定向。 */
-internal class DeepSeekClient internal constructor() : DeepSeekGateway {
+/** OpenAI 兼容的最小客户端；端点与模型来自设置，不跟随重定向。 */
+internal class DeepSeekClient internal constructor(
+    private val preferences: AiCompanionPreferences
+) : DeepSeekGateway {
     override suspend fun complete(apiKey: String, requestBody: String): DeepSeekCallResult =
         withContext(Dispatchers.IO) {
-            if (requestBody.toByteArray(Charsets.UTF_8).size > MAX_REQUEST_BYTES) {
+            val service = AiServiceConfig.load(preferences)
+            val preparedBody = try {
+                prepareRequestBody(requestBody, service)
+            } catch (_: JSONException) {
                 return@withContext DeepSeekCallResult.InvalidResponse
             }
-            var connection: HttpsURLConnection? = null
+            if (preparedBody.toByteArray(Charsets.UTF_8).size > MAX_REQUEST_BYTES) {
+                return@withContext DeepSeekCallResult.InvalidResponse
+            }
+            var connection: HttpURLConnection? = null
             try {
-                connection = URL(CHAT_COMPLETIONS_ENDPOINT).openConnection() as HttpsURLConnection
+                connection = URL(service.chatEndpoint).openConnection() as HttpURLConnection
                 connection.requestMethod = "POST"
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
@@ -36,7 +43,7 @@ internal class DeepSeekClient internal constructor() : DeepSeekGateway {
                 connection.setRequestProperty("Authorization", "Bearer $apiKey")
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 connection.setRequestProperty("Accept", "application/json")
-                val requestBytes = requestBody.toByteArray(Charsets.UTF_8)
+                val requestBytes = preparedBody.toByteArray(Charsets.UTF_8)
                 try {
                     connection.setFixedLengthStreamingMode(requestBytes.size)
                     connection.outputStream.use { stream -> stream.write(requestBytes) }
@@ -72,6 +79,16 @@ internal class DeepSeekClient internal constructor() : DeepSeekGateway {
             }
         }
 
+    private fun prepareRequestBody(requestBody: String, service: AiServiceConfig): String {
+        val root = JSONObject(requestBody)
+        root.put("model", service.model)
+        if (service.isCustom) {
+            // 自定义 OpenAI 兼容端点通常不认识 DeepSeek 的 thinking 字段。
+            root.remove("thinking")
+        }
+        return root.toString()
+    }
+
     private fun parseSuccessfulResponse(responseBody: String): DeepSeekCallResult {
         val root = JSONObject(responseBody)
         val choices = root.optJSONArray("choices") ?: return DeepSeekCallResult.InvalidResponse
@@ -106,9 +123,7 @@ internal class DeepSeekClient internal constructor() : DeepSeekGateway {
     }
 
     companion object {
-        internal const val MODEL_NAME = "deepseek-v4-flash"
-        private const val CHAT_COMPLETIONS_ENDPOINT =
-            "https://api.deepseek.com/chat/completions"
+        internal const val MODEL_NAME = AiServiceConfig.DEFAULT_MODEL
         private const val CONNECT_TIMEOUT_MILLIS = 3_000
         private const val READ_TIMEOUT_MILLIS = 4_500
         private const val MAX_REQUEST_BYTES = 16 * 1_024
@@ -119,9 +134,11 @@ internal class DeepSeekClient internal constructor() : DeepSeekGateway {
         @Volatile
         private var instance: DeepSeekClient? = null
 
-        fun getInstance(): DeepSeekClient =
+        fun getInstance(context: android.content.Context): DeepSeekClient =
             instance ?: synchronized(this) {
-                instance ?: DeepSeekClient().also { instance = it }
+                instance ?: DeepSeekClient(
+                    AiCompanionPreferences.getInstance(context.applicationContext)
+                ).also { instance = it }
             }
     }
 }

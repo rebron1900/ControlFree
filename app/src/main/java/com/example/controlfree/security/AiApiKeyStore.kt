@@ -240,13 +240,12 @@ internal object AiApiKeyValidator {
     fun normalize(candidateKey: String): String? {
         val normalized = candidateKey.trim()
         if (normalized.length !in MIN_KEY_LENGTH..MAX_KEY_LENGTH) return null
-        if (!normalized.startsWith(KEY_PREFIX)) return null
+        // 自定义 OpenAI 兼容端点不一定使用 sk- 前缀；只要求可见 ASCII。
         if (normalized.any { character -> character.code !in ASCII_VISIBLE_RANGE }) return null
         return normalized
     }
 
-    private const val KEY_PREFIX = "sk-"
-    private const val MIN_KEY_LENGTH = 16
+    private const val MIN_KEY_LENGTH = 4
     private const val MAX_KEY_LENGTH = 256
     private val ASCII_VISIBLE_RANGE = 0x21..0x7e
 }
