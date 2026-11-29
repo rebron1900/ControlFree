@@ -199,6 +199,7 @@ enum class SettingsSubTab(val displayName: String) {
     GROWTH_CENTER("成长中心"),
     AI_PET("AI设置"),
     QUESTION_BANK("百科题库"),
+    CLOUD_SYNC("云同步"),
     SYSTEM_PERMISSIONS("系统设置")
 }
 
@@ -1463,6 +1464,15 @@ fun MainScreen(
                                                         QuestionBankSettingsCard()
                                                     }
                                                 }
+                                                SettingsSubTab.CLOUD_SYNC -> {
+                                                    Column(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                                                    ) {
+                                                        CloudSyncSettingsCard()
+                                                    }
+                                                    Spacer(modifier = Modifier.weight(1f))
+                                                }
                                                 SettingsSubTab.SYSTEM_PERMISSIONS -> {
                                                     Column(
                                                         modifier = Modifier.weight(1f),
@@ -1516,6 +1526,9 @@ fun MainScreen(
                                             SettingsSubTab.QUESTION_BANK -> {
                                                 ChallengeUnlockSettingsCard()
                                                 QuestionBankSettingsCard()
+                                            }
+                                            SettingsSubTab.CLOUD_SYNC -> {
+                                                CloudSyncSettingsCard()
                                             }
                                             SettingsSubTab.SYSTEM_PERMISSIONS -> {
                                                 BackgroundSettingsCard(
