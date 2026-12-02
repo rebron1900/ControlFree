@@ -1,13 +1,18 @@
 package com.example.controlfree.backup
 
 import android.util.Log
+import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
-import java.net.ProtocolException
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Base64
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,9 +34,12 @@ internal sealed interface WebDavProbeResult {
 /**
  * 最小 WebDAV 客户端。
  *
+ * MKCOL / PROPFIND 不经过 HttpURLConnection：Android 的 HttpURLConnection 会拒绝
+ * 非标准方法（表现为目录永远建不出来，PUT 随后 409）。这里用原始 socket 发送这两个
+ * 请求，PUT 仍走 HttpURLConnection。
+ *
  * 目录创建是“尽力而为”：不同服务对已存在目录的 MKCOL 会返回 405、409 甚至 403，
- * 这里不能把它们当成登录失败。真正的结论以 PUT 的状态码为准；遇到 404/409 时再
- * 补一次目录创建并重试 PUT。
+ * 真正的结论以 PUT 的状态码为准。
  */
 internal object WebDavClient {
     private const val TAG = "WebDavClient"
@@ -46,7 +54,6 @@ internal object WebDavClient {
         file: File
     ): WebDavUploadResult = withContext(Dispatchers.IO) {
         if (!file.isFile || file.length() <= 0L) return@withContext WebDavUploadResult.Failed(0)
-        val fileName = file.name
         try {
             ensureCollections(config, webDavPassword)
         } catch (cancelled: CancellationException) {
@@ -80,39 +87,34 @@ internal object WebDavClient {
         config: WebDavBackupConfig,
         webDavPassword: String
     ): WebDavProbeResult = withContext(Dispatchers.IO) {
-        var connection: HttpURLConnection? = null
-        try {
-            val url = config.baseUrl + config.remoteDir
-            connection = URL(if (url.endsWith("/")) url else "$url/")
-                .openConnection() as HttpURLConnection
-            connection.requestMethod = "PROPFIND"
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
-            connection.readTimeout = READ_TIMEOUT_MILLIS
-            connection.useCaches = false
-            connection.setRequestProperty("Depth", "0")
-            authorize(connection, config, webDavPassword)
-            val statusCode = connection.responseCode
-            Log.i(TAG, "probe status=$statusCode")
-            when {
-                statusCode == 207 || statusCode in 200..299 ->
-                    WebDavProbeResult.Reachable(statusCode)
-                statusCode == 405 || statusCode == 501 ->
-                    // 服务不支持 PROPFIND，但地址可达。
-                    WebDavProbeResult.Reachable(statusCode)
-                statusCode == HttpURLConnection.HTTP_UNAUTHORIZED ||
-                    statusCode == HttpURLConnection.HTTP_FORBIDDEN ->
-                    WebDavProbeResult.Unauthorized
-                else -> WebDavProbeResult.Failed(statusCode)
-            }
+        val url = config.baseUrl + config.remoteDir
+        val statusCode = try {
+            rawRequest(
+                url = if (url.endsWith("/")) url else "$url/",
+                method = "PROPFIND",
+                username = config.username,
+                webDavPassword = webDavPassword,
+                extraHeaders = mapOf("Depth" to "0")
+            )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: IOException) {
-            WebDavProbeResult.NetworkUnavailable
+            return@withContext WebDavProbeResult.NetworkUnavailable
         } catch (_: RuntimeException) {
-            WebDavProbeResult.NetworkUnavailable
-        } finally {
-            closeQuietly(connection)
+            return@withContext WebDavProbeResult.NetworkUnavailable
+        }
+        Log.i(TAG, "probe status=$statusCode")
+        when {
+            statusCode == null -> WebDavProbeResult.NetworkUnavailable
+            statusCode == 207 || statusCode in 200..299 ->
+                WebDavProbeResult.Reachable(statusCode)
+            statusCode == 405 || statusCode == 501 ->
+                // 服务不支持 PROPFIND，但地址可达。
+                WebDavProbeResult.Reachable(statusCode)
+            statusCode == HttpURLConnection.HTTP_UNAUTHORIZED ||
+                statusCode == HttpURLConnection.HTTP_FORBIDDEN ->
+                WebDavProbeResult.Unauthorized
+            else -> WebDavProbeResult.Failed(statusCode)
         }
     }
 
@@ -155,40 +157,91 @@ internal object WebDavClient {
         }
     }
 
-    /** 逐级创建远程目录；任何一段失败都只记录，不阻断后续 PUT。 */
+    /** 逐级创建远程目录；失败只记录，不阻断后续 PUT。 */
     private fun ensureCollections(config: WebDavBackupConfig, webDavPassword: String) {
         val segments = WebDavBackupRules.folderSegments(config.remoteDir)
         if (segments.isEmpty()) return
         var path = ""
         segments.forEach { segment ->
             path += "/" + encodePathSegment(segment)
-            val statusCode = mkcol("${config.baseUrl}$path/", config, webDavPassword)
+            val statusCode = rawRequest(
+                url = "${config.baseUrl}$path/",
+                method = "MKCOL",
+                username = config.username,
+                webDavPassword = webDavPassword
+            )
             Log.i(TAG, "mkcol status=$statusCode")
-            if (statusCode == 0) return
+            if (statusCode == null) return
         }
     }
 
-    private fun mkcol(url: String, config: WebDavBackupConfig, webDavPassword: String): Int {
-        var connection: HttpURLConnection? = null
-        return try {
-            connection = URL(url).openConnection() as HttpURLConnection
-            connection.requestMethod = "MKCOL"
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
-            connection.readTimeout = READ_TIMEOUT_MILLIS
-            connection.useCaches = false
-            connection.setRequestProperty("Content-Length", "0")
-            authorize(connection, config, webDavPassword)
-            connection.responseCode
-        } catch (_: ProtocolException) {
-            // 部分 HttpURLConnection 实现拒绝非标准方法；交给 PUT 的结果判断。
-            0
-        } catch (_: IOException) {
-            0
-        } catch (_: RuntimeException) {
-            0
+    private fun rawRequest(
+        url: String,
+        method: String,
+        username: String,
+        webDavPassword: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): Int? {
+        val parsed = URL(url)
+        val isHttps = parsed.protocol.equals("https", ignoreCase = true)
+        val port = if (parsed.port > 0) parsed.port else if (isHttps) 443 else 80
+        var socket: Socket? = null
+        try {
+            socket = Socket()
+            socket.connect(InetSocketAddress(parsed.host, port), CONNECT_TIMEOUT_MILLIS)
+            socket.soTimeout = READ_TIMEOUT_MILLIS
+            val activeSocket = if (isHttps) {
+                val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                    .createSocket(socket, parsed.host, port, true) as SSLSocket
+                ssl.sslParameters = ssl.sslParameters.apply {
+                    endpointIdentificationAlgorithm = "HTTPS"
+                }
+                ssl.startHandshake()
+                ssl
+            } else {
+                socket
+            }
+            val path = parsed.path.ifEmpty { "/" } +
+                (parsed.query?.let { "?$it" } ?: "")
+            val defaultPort = if (isHttps) 443 else 80
+            val hostHeader = if (parsed.port > 0 && parsed.port != defaultPort) {
+                "${parsed.host}:${parsed.port}"
+            } else {
+                parsed.host
+            }
+            val request = buildString(256) {
+                append(method).append(' ').append(path).append(" HTTP/1.1\r\n")
+                append("Host: ").append(hostHeader).append("\r\n")
+                append("Accept: */*\r\n")
+                append("Content-Length: 0\r\n")
+                if (username.isNotEmpty()) {
+                    append("Authorization: Basic ")
+                    append(
+                        Base64.getEncoder().encodeToString(
+                            "$username:$webDavPassword".toByteArray(Charsets.UTF_8)
+                        )
+                    )
+                    append("\r\n")
+                }
+                extraHeaders.forEach { (name, value) ->
+                    append(name).append(": ").append(value).append("\r\n")
+                }
+                append("Connection: close\r\n\r\n")
+            }
+            val output = activeSocket.getOutputStream()
+            output.write(request.toByteArray(Charsets.ISO_8859_1))
+            output.flush()
+            val reader = BufferedReader(
+                InputStreamReader(activeSocket.getInputStream(), Charsets.ISO_8859_1)
+            )
+            val statusLine = reader.readLine() ?: return null
+            return statusLine.split(' ').getOrNull(1)?.toIntOrNull()
         } finally {
-            closeQuietly(connection)
+            try {
+                socket?.close()
+            } catch (_: IOException) {
+                // 关闭失败不影响结果。
+            }
         }
     }
 
