@@ -186,7 +186,16 @@ object AllowedAppSessionReducer {
                     event.kind == ForegroundEventKind.FOREGROUND &&
                     event.packageName != targetPackage)
         }
-        if (navigationAwayEvent != null && observation.packageName != targetPackage) {
+        // 锁层退场、桌面动画和系统界面会在目标 App 真正上屏前产生“非目标前台”
+        // 事件；只有目标曾经上屏、或已过短暂稳定期，才把这类事件当作真的离开。
+        val navigationAwayIsConclusive = confirmingEvent != null ||
+            nowElapsedMillis - state.launchRequestedElapsedMillis >=
+            LAUNCH_NAVIGATION_SETTLE_MILLIS
+        if (
+            navigationAwayEvent != null &&
+            observation.packageName != targetPackage &&
+            navigationAwayIsConclusive
+        ) {
             return locked(AllowedAppSessionReason.TARGET_LEFT_FOREGROUND)
         }
         if (
@@ -221,4 +230,7 @@ object AllowedAppSessionReducer {
     // OEM 设备的 UsageStats 事件常有数秒延迟，5 秒会导致白名单确认在慢速设备上
     // 100% 超时重锁；放宽到 12 秒，离开检测仍由前台观察与系统导航监听兜底。
     const val DEFAULT_LAUNCH_TIMEOUT_MILLIS = 12_000L
+
+    /** 目标上屏前的短暂窗口内，锁层退场事件不能把启动会话判死。 */
+    const val LAUNCH_NAVIGATION_SETTLE_MILLIS = 2_500L
 }

@@ -247,6 +247,44 @@ class AllowedAppSessionTest {
         assertFalse(removed.shouldAllowTarget)
     }
 
+    @Test
+    fun `目标上屏前的锁层退场事件不能判死启动会话`() {
+        val update = AllowedAppSessionReducer.evaluate(
+            state = successfulLaunch(),
+            observation = observation(
+                packageName = "example.home",
+                newEvents = listOf(
+                    background("com.example.controlfree", LAUNCH_WALL_MILLIS + 20L)
+                )
+            ),
+            nowElapsedMillis = LAUNCH_ELAPSED_MILLIS + 300L,
+            isTargetAllowed = true,
+            isInteractive = true
+        )
+
+        assertEquals(AllowedAppSessionPhase.LAUNCHING, update.state.phase)
+        assertEquals(AllowedAppSessionReason.WAITING_FOR_TARGET, update.reason)
+    }
+
+    @Test
+    fun `稳定期后的非目标前台仍会关闭启动会话`() {
+        val update = AllowedAppSessionReducer.evaluate(
+            state = successfulLaunch(),
+            observation = observation(
+                packageName = "example.home",
+                newEvents = listOf(
+                    foreground("example.home", LAUNCH_WALL_MILLIS + 3_000L)
+                )
+            ),
+            nowElapsedMillis = LAUNCH_ELAPSED_MILLIS + 3_000L,
+            isTargetAllowed = true,
+            isInteractive = true
+        )
+
+        assertEquals(AllowedAppSessionPhase.LOCKED, update.state.phase)
+        assertEquals(AllowedAppSessionReason.TARGET_LEFT_FOREGROUND, update.reason)
+    }
+
     private fun beginLaunch() = AllowedAppSessionReducer.beginLaunch(
         packageName = TARGET,
         nowElapsedMillis = LAUNCH_ELAPSED_MILLIS,

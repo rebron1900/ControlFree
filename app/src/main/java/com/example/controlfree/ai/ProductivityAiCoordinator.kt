@@ -133,7 +133,7 @@ internal class ProductivityAiCoordinator internal constructor(
     }
 
     companion object {
-        private const val CLOUD_DEADLINE_MILLIS = 8_000L
+        private const val CLOUD_DEADLINE_MILLIS = 15_000L
         private const val LOCAL_CONFIDENCE_THRESHOLD = 0.84f
 
         @Volatile

@@ -63,7 +63,7 @@ internal class DeepSeekKnowledgeQuestionEnhancer internal constructor(
     }
 
     private companion object {
-        const val REQUEST_TIMEOUT_MILLIS = 5_000L
+        const val REQUEST_TIMEOUT_MILLIS = 15_000L
         const val MAX_BATCH_FACTS = KnowledgeChallengeSession.QUESTIONS_PER_ROUND *
             KnowledgeChallengeSession.MAX_ROUNDS
     }

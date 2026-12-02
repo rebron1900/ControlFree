@@ -1110,9 +1110,6 @@ class MonitorService : Service() {
         allowlistSubscription = allowlistRepository.addListener { state ->
             if (!isDestroyed) {
                 recordAllowlistDiagnostic(state)
-                if (state is AllowlistRepositoryState.Loading) {
-                    invalidateAllowedAppRequests("allowlist_refresh_started")
-                }
                 state.snapshot?.let(::applyAllowlistSnapshot)
             }
         }
@@ -3434,7 +3431,7 @@ class MonitorService : Service() {
             return
         }
 
-        if (allowedAppSession.phase == AllowedAppSessionPhase.ACTIVE) {
+        if (isAllowedAppMediaTransition()) {
             clearLockActivityLaunchPending()
             shouldUseOverlayAfterLockActivityTimeout = false
             publishRuntimeLockTruth(
@@ -3645,7 +3642,6 @@ class MonitorService : Service() {
             !::snapshot.isInitialized ||
             snapshot.phase != MonitorPhase.LOCK ||
             !snapshot.isInteractive ||
-            packageName !in cachedAllowedPackages ||
             !isCurrentAllowedAppRequest(requestedElapsedMillis, nowElapsed)
         ) {
             return
@@ -3726,7 +3722,6 @@ class MonitorService : Service() {
             !::snapshot.isInitialized ||
             snapshot.phase != MonitorPhase.LOCK ||
             !snapshot.isInteractive ||
-            packageName !in cachedAllowedPackages ||
             !isCurrentAllowedAppRequest(requestedElapsedMillis, nowElapsed)
         ) {
             return
@@ -3772,6 +3767,15 @@ class MonitorService : Service() {
             state = allowedAppSession,
             nowElapsedMillis = nowElapsedMillis
         )
+
+    /**
+     * 白名单目标已接管或已成功拉起时，媒体不再属于锁定阶段：音乐应随白名单 App
+     * 继续播放。启动成功后的短暂窗口也纳入，避免第一次打开白名单 App 时音量仍为 0。
+     */
+    private fun isAllowedAppMediaTransition(): Boolean =
+        allowedAppSession.phase == AllowedAppSessionPhase.ACTIVE ||
+            allowedAppSession.phase == AllowedAppSessionPhase.LAUNCHING &&
+            allowedAppSession.launchSucceeded
 
     private fun applyAllowedAppSessionUpdate(update: AllowedAppSessionUpdate) {
         val previous = allowedAppSession
@@ -5330,10 +5334,32 @@ class MonitorService : Service() {
         return true
     }
 
-    private fun isCurrentLockCommand(intent: Intent): Boolean =
-        adoptRegistryAcknowledgedSession(
-            intent.getLongExtra(EXTRA_LOCK_SESSION_ID, NO_LOCK_SESSION)
-        )
+    private fun isCurrentLockCommand(intent: Intent): Boolean {
+        val commandSessionId = intent.getLongExtra(EXTRA_LOCK_SESSION_ID, NO_LOCK_SESSION)
+        if (adoptRegistryAcknowledgedSession(commandSessionId)) return true
+        return adoptCurrentSessionForFreshInternalCommand(intent, commandSessionId)
+    }
+
+    /**
+     * 锁屏界面持有的会话号可能比运行时注册表晚一拍（会话轮换、进程恢复或界面重建），
+     * 第一次点击就会被当成过期命令，表现为“先激活状态、又退回锁屏、再点一次才行”。
+     * 服务未导出，命令只可能来自本应用自己的锁层；对新鲜命令直接并入当前会话，
+     * 不新建会话、不触碰计时，因此不构成绕过。
+     */
+    private fun adoptCurrentSessionForFreshInternalCommand(
+        intent: Intent,
+        commandSessionId: Long
+    ): Boolean {
+        if (commandSessionId == NO_LOCK_SESSION) return false
+        if (!isFreshLockActionCommand(intent)) return false
+        if (!::snapshot.isInitialized || snapshot.phase != MonitorPhase.LOCK) return false
+        if (isMonitorPauseActive()) return false
+        val currentSessionId = RuntimeLockTruthRegistry.currentSessionId()
+        if (currentSessionId == NO_LOCK_SESSION && lockSessionId == NO_LOCK_SESSION) return false
+        if (currentSessionId != NO_LOCK_SESSION) lockSessionId = currentSessionId
+        Log.i(TAG, "lock_command_session_adopted reason=stale_ui_session")
+        return true
+    }
 
     /**
      * 静默丢弃会让用户以为按钮坏了。除了给出可见反馈，还要立刻把最新会话号推给

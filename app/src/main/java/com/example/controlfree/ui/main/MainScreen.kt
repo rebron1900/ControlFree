@@ -1470,6 +1470,7 @@ fun MainScreen(
                                                         verticalArrangement = Arrangement.spacedBy(16.dp)
                                                     ) {
                                                         CloudSyncSettingsCard()
+                                                        WebDavBackupCard()
                                                     }
                                                     Spacer(modifier = Modifier.weight(1f))
                                                 }
@@ -1529,6 +1530,7 @@ fun MainScreen(
                                             }
                                             SettingsSubTab.CLOUD_SYNC -> {
                                                 CloudSyncSettingsCard()
+                                                WebDavBackupCard()
                                             }
                                             SettingsSubTab.SYSTEM_PERMISSIONS -> {
                                                 BackgroundSettingsCard(

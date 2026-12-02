@@ -37,6 +37,10 @@ ControlFree 基于最新的现代 Android 技术栈与响应式界面开发，�
 ### 5. 🔐 硬件级隐私与安全设计 (Android KeyStore Encryption)
 * **API 密钥硬件加密**：支持集成 AI 能力（如 DeepSeek API 进行智能自律督导）。所有用户 API Key 均采用 Android 底层硬件级 **Android KeyStore** (AES-GCM-256) 非对称/对称加密体系，零明文存储，充分守护密钥安全。
 
+### 6. ☁️ WebDAV 自动备份 (Scheduled WebDAV Backup)
+* **整机数据打包**：数据库、全部设置与私有文件压缩后上传到任意 WebDAV 服务器。
+* **定时与手动**：支持每天/每周固定时刻自动备份，也可随时立即备份；密码同样走 AndroidKeyStore 加密。
+
 ---
 
 ## 🛠️ 技术栈与架构 (Tech Stack)
@@ -78,6 +82,8 @@ cd ControlFree
 ### DeepSeek API（可选）
 
 应用的 AI 督导功能需要用户自行提供 DeepSeek API Key。密钥只在设备端通过 Android KeyStore 加密保存，项目不会内置或上传任何密钥。未配置 API Key 时，其余本地功能仍可正常使用。
+
+也支持任意 OpenAI 兼容的第三方网关（OpenAI、DeepSeek 代理、Ollama/LM Studio 等）：在“AI 设置”里填写地址、模型和密钥即可。结构化输出字段不被网关接受时，客户端会自动用兼容请求体重试一次。
 
 ---
 

@@ -32,7 +32,7 @@ internal object AiModelCatalogClient {
                 connection.requestMethod = "GET"
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = 5_000
-                connection.readTimeout = 8_000
+                connection.readTimeout = 15_000
                 connection.useCaches = false
                 connection.setRequestProperty("Authorization", "Bearer $apiKey")
                 connection.setRequestProperty("Accept", "application/json")
