@@ -119,6 +119,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -854,13 +855,18 @@ private fun LockScreenContent(
     var knowledgeStatusMessage by remember { mutableStateOf<String?>(null) }
     var knowledgeRoundReview by remember { mutableStateOf<KnowledgeRoundReview?>(null) }
     var pendingKnowledgeUnlock by remember { mutableStateOf<AuthorizedLockAction?>(null) }
+    var chatVisible by remember { mutableStateOf(false) }
+    var chatHistory by remember {
+        mutableStateOf<List<com.example.controlfree.ai.AiChatMessage>>(emptyList())
+    }
+    var chatWaiting by remember { mutableStateOf(false) }
+    var chatEyeDistance by remember { mutableStateOf(EyeDistanceStatus.SAFE) }
     val screenScope = rememberCoroutineScope()
 
-    val isChatOpen = interventionState?.isChatPanelOpen == true
-    DisposableEffect(isSurfaceActive, isChatOpen) {
-        val sensorManager = if (isSurfaceActive && isChatOpen) {
+    DisposableEffect(isSurfaceActive, chatVisible) {
+        val sensorManager = if (isSurfaceActive && chatVisible) {
             com.example.controlfree.sensor.EyeCareSensorManager(context.applicationContext) { status ->
-                interventionState = interventionState?.copy(eyeDistanceStatus = status)
+                chatEyeDistance = status
             }.apply { start() }
         } else {
             null
@@ -871,24 +877,21 @@ private fun LockScreenContent(
     }
 
     val handleSendMessage: (String) -> Unit = { text ->
-        val currentState = interventionState
-        if (currentState != null) {
-            val userMsg = com.example.controlfree.ai.AiChatMessage("user", text)
-            val updatedHistory = currentState.chatHistory + userMsg
-            interventionState = currentState.copy(
-                chatHistory = updatedHistory,
-                isWaitingResponse = true
-            )
+        if (!chatWaiting) {
+            val updatedHistory = chatHistory + com.example.controlfree.ai.AiChatMessage("user", text)
+            chatHistory = updatedHistory
+            chatWaiting = true
             screenScope.launch {
                 val startTime = System.currentTimeMillis()
                 val reply = try {
-                    val req = com.example.controlfree.ai.AiChatRequest(
-                        history = updatedHistory,
-                        personality = petPersonality,
-                        remainingSeconds = remainingSeconds,
-                        eyeDistanceStatus = currentState.eyeDistanceStatus
+                    chatCoordinator.getChatResponse(
+                        com.example.controlfree.ai.AiChatRequest(
+                            history = updatedHistory,
+                            personality = petPersonality,
+                            remainingSeconds = remainingSeconds,
+                            eyeDistanceStatus = chatEyeDistance
+                        )
                     )
-                    chatCoordinator.getChatResponse(req)
                 } catch (_: Exception) {
                     null
                 }
@@ -896,21 +899,11 @@ private fun LockScreenContent(
                 if (elapsed < 400L) {
                     delay(400L - elapsed)
                 }
-                val assistantMsg = com.example.controlfree.ai.AiChatMessage(
+                chatHistory = chatHistory + com.example.controlfree.ai.AiChatMessage(
                     role = "assistant",
                     content = reply?.message ?: "小芽现在有点开小差呢，等会儿再聊好不好呀？"
                 )
-
-                interventionState = interventionState?.let { current ->
-                    if (current.requestId == currentState.requestId) {
-                        current.copy(
-                            chatHistory = current.chatHistory + assistantMsg,
-                            isWaitingResponse = false
-                        )
-                    } else {
-                        current
-                    }
-                }
+                chatWaiting = false
             }
         }
     }
@@ -1096,6 +1089,10 @@ private fun LockScreenContent(
     }
 
     BackHandler {
+        if (chatVisible) {
+            chatVisible = false
+            return@BackHandler
+        }
         if (mode != LockScreenMode.LOCK || interventionState != null) returnToLock()
     }
 
@@ -1117,9 +1114,8 @@ private fun LockScreenContent(
                     mode = LockScreenMode.ALLOWLIST
                 },
                 onQuickNoteClick = { showQuickNoteDialog = true },
-                onPauseMinutesSelected = { minutes ->
-                    beginIntervention(LockPendingAction.pause(minutes))
-                },
+                onChatClick = { if (isLockChatEnabled) chatVisible = true },
+                onDismissIntervention = { interventionState = null },
                 onContinueSelfDiscipline = {
                     onArmSelfDiscipline()
                 },
@@ -1148,14 +1144,7 @@ private fun LockScreenContent(
                 },
                 isOverlayPermissionGranted = isOverlayPermissionGranted,
                 onRestoreOverlayPermission = onRestoreOverlayPermission,
-                isLockChatEnabled = isLockChatEnabled,
-                onChatPanelToggle = { open ->
-                    interventionState = interventionState?.copy(isChatPanelOpen = open)
-                },
-                onSendMessage = handleSendMessage,
-                onRelaxingActiveChanged = { active ->
-                    interventionState = interventionState?.copy(eyeRelaxingActive = active)
-                }
+                isLockChatEnabled = isLockChatEnabled
             )
             LockScreenMode.KNOWLEDGE_CHALLENGE -> KnowledgeChallengePanel(
                 session = knowledgeSession,
@@ -1298,6 +1287,17 @@ private fun LockScreenContent(
                 )
             }
         }
+        if (chatVisible) {
+            LockChatDialog(
+                chatHistory = chatHistory,
+                isWaitingResponse = chatWaiting,
+                onSendMessage = handleSendMessage,
+                onClose = { chatVisible = false },
+                onEyeRelax = {
+                    handleSendMessage("（小芽，我刚才已经认真远眺并转动眼睛放松了20秒哦~）")
+                }
+            )
+        }
         if (showQuickNoteDialog) {
             LockQuickNoteDialog(onDismiss = { showQuickNoteDialog = false })
         }
@@ -1315,16 +1315,14 @@ private fun LockStatusPanel(
     onSkipClick: () -> Unit,
     onAllowlistClick: () -> Unit,
     onQuickNoteClick: () -> Unit,
-    onPauseMinutesSelected: (Int) -> Unit,
+    onChatClick: () -> Unit,
+    onDismissIntervention: () -> Unit,
     onContinueSelfDiscipline: () -> Boolean,
     onKnowledgeChallengeRequest: ((LockPendingAction) -> Unit)?,
     onGrowthUnlockRequest: ((LockPendingAction) -> Unit)?,
-    isOverlayPermissionGranted: Boolean,
-    onRestoreOverlayPermission: () -> Unit,
     isLockChatEnabled: Boolean,
-    onChatPanelToggle: (Boolean) -> Unit,
-    onSendMessage: (String) -> Unit,
-    onRelaxingActiveChanged: (Boolean) -> Unit
+    isOverlayPermissionGranted: Boolean,
+    onRestoreOverlayPermission: () -> Unit
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         var currentTimeMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -1335,28 +1333,12 @@ private fun LockStatusPanel(
                 delay(MILLIS_PER_MINUTE - nowMillis % MILLIS_PER_MINUTE)
             }
         }
-        val fontScale = LocalConfiguration.current.fontScale
-        val screenHeightDp = maxHeight.value.toInt().coerceAtLeast(1)
-        val isChatOpen = interventionState?.isChatPanelOpen == true
-        val companionMaxHeight = if (isChatOpen) {
-            (screenHeightDp - 180).coerceAtLeast(360).dp
-        } else {
-            resolveLockCompanionMaxHeightDp(
-                screenHeightDp = screenHeightDp,
-                fontScale = fontScale
-            ).dp
-        }
-        val companionVisible = interventionState != null
-        val summaryBottomPadding = if (companionVisible) {
-            24.dp
-        } else {
-            (LOCK_ACTION_BUTTON_SIZE_DP + LOCK_ACTION_BOTTOM_GAP_DP + 36).dp
-        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 24.dp, vertical = 20.dp)
-                .padding(bottom = summaryBottomPadding),
+                .padding(bottom = 112.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(
@@ -1370,41 +1352,14 @@ private fun LockStatusPanel(
                 LockStatusSummary(
                     remainingSeconds = remainingSeconds,
                     sessionMode = sessionMode,
-                    taskTitle = taskTitle,
-                    compactForCompanion = companionVisible
+                    taskTitle = taskTitle
                 )
-                AnimatedVisibility(
-                    visible = companionVisible,
-                    enter = fadeIn(tween(if (ValueAnimator.areAnimatorsEnabled()) 180 else 0)) +
-                        expandVertically(
-                            animationSpec = tween(if (ValueAnimator.areAnimatorsEnabled()) 220 else 0),
-                            expandFrom = Alignment.Top
-                        ),
-                    exit = fadeOut(tween(if (ValueAnimator.areAnimatorsEnabled()) 120 else 0)) +
-                        shrinkVertically(
-                            animationSpec = tween(if (ValueAnimator.areAnimatorsEnabled()) 140 else 0),
-                            shrinkTowards = Alignment.Top
-                        ),
-                    modifier = Modifier
-                        .padding(top = 16.dp)
-                ) {
-                    interventionState?.let { state ->
-                        LockCompanionDock(
-                            state = state,
-                            petProfile = petProfile,
-                            layoutMode = resolveLockCompanionLayoutMode(screenHeightDp, fontScale),
-                            isLockChatEnabled = isLockChatEnabled,
-                            onChatPanelToggle = onChatPanelToggle,
-                            onSendMessage = onSendMessage,
-                            onRelaxingActiveChanged = onRelaxingActiveChanged,
-                            onPauseMinutesSelected = onPauseMinutesSelected,
-                            onContinueSelfDiscipline = onContinueSelfDiscipline,
-                            onKnowledgeChallengeRequest = onKnowledgeChallengeRequest,
-                            onGrowthUnlockRequest = onGrowthUnlockRequest,
-                            onAllowlistClick = onAllowlistClick
-                        )
-                    }
-                }
+                Spacer(Modifier.height(18.dp))
+                LockPetStage(
+                    petProfile = petProfile,
+                    isChatEnabled = isLockChatEnabled,
+                    onChatClick = onChatClick
+                )
                 if (!isOverlayPermissionGranted) {
                     Spacer(Modifier.height(20.dp))
                     Text(
@@ -1420,6 +1375,7 @@ private fun LockStatusPanel(
                 }
             }
         }
+
         Text(
             text = formatLockDateTime(currentTimeMillis),
             color = BrandColors.TextSecondary,
@@ -1432,19 +1388,26 @@ private fun LockStatusPanel(
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp, vertical = 20.dp)
         )
-        AnimatedVisibility(
-            visible = !companionVisible,
-            enter = fadeIn(tween(if (ValueAnimator.areAnimatorsEnabled()) 150 else 0)),
-            exit = fadeOut(tween(if (ValueAnimator.areAnimatorsEnabled()) 100 else 0)),
+
+        LockBottomActionBar(
+            onPauseClick = onPauseClick,
+            onSkipClick = onSkipClick,
+            onAllowlistClick = onAllowlistClick,
+            onQuickNoteClick = onQuickNoteClick,
+            onChatClick = onChatClick,
+            chatEnabled = isLockChatEnabled,
             modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            LockBottomActionBar(
-                onPauseClick = onPauseClick,
-                onSkipClick = onSkipClick,
-                onAllowlistClick = onAllowlistClick,
-                onQuickNoteClick = onQuickNoteClick,
-                interventionActionsEnabled = true,
-                modifier = Modifier
+        )
+
+        interventionState?.let { state ->
+            LockInterventionDialog(
+                state = state,
+                isLockChatEnabled = isLockChatEnabled,
+                onDismiss = onDismissIntervention,
+                onContinueSelfDiscipline = onContinueSelfDiscipline,
+                onGrowthUnlock = onGrowthUnlockRequest,
+                onKnowledgeChallenge = onKnowledgeChallengeRequest,
+                onOpenChat = onChatClick
             )
         }
     }
@@ -1496,32 +1459,31 @@ private fun LockBottomActionBar(
     onSkipClick: () -> Unit,
     onAllowlistClick: () -> Unit,
     onQuickNoteClick: () -> Unit,
-    interventionActionsEnabled: Boolean,
+    onChatClick: () -> Unit,
+    chatEnabled: Boolean,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
             .navigationBarsPadding()
             .padding(
-                start = LOCK_ACTION_BUTTON_SPACING_DP.dp,
-                end = LOCK_ACTION_BUTTON_SPACING_DP.dp,
+                start = 12.dp,
+                end = 12.dp,
                 bottom = LOCK_ACTION_BOTTOM_GAP_DP.dp
             ),
-        horizontalArrangement = Arrangement.spacedBy(LOCK_ACTION_BUTTON_SPACING_DP.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         LockBottomActionButton(
             iconResource = R.drawable.ic_lock_action_pause,
             accessibilityLabel = "暂停监督并选择暂停时长",
             accent = BrandColors.Primary,
-            enabled = interventionActionsEnabled,
             onClick = onPauseClick
         )
         LockBottomActionButton(
             iconResource = R.drawable.ic_lock_action_skip,
             accessibilityLabel = "跳过本次监督",
             accent = BrandColors.Warning,
-            enabled = interventionActionsEnabled,
             onClick = onSkipClick
         )
         LockBottomActionButton(
@@ -1535,6 +1497,13 @@ private fun LockBottomActionBar(
             accessibilityLabel = "闪记：快速记录想法",
             accent = BrandColors.Success,
             onClick = onQuickNoteClick
+        )
+        LockBottomActionButton(
+            iconResource = R.drawable.ic_lock_action_chat,
+            accessibilityLabel = "和小芽聊天",
+            accent = BrandColors.Primary,
+            enabled = chatEnabled,
+            onClick = onChatClick
         )
     }
 }
@@ -1777,413 +1746,277 @@ private class BubbleShape(
 }
 
 @Composable
-private fun LockCompanionDock(
-    state: LockPetInterventionUiState,
+private fun LockPetStage(
     petProfile: PetStageProfile,
-    layoutMode: LockCompanionLayoutMode,
-    isLockChatEnabled: Boolean,
-    onChatPanelToggle: (Boolean) -> Unit,
-    onSendMessage: (String) -> Unit,
-    onRelaxingActiveChanged: (Boolean) -> Unit,
-    onPauseMinutesSelected: (Int) -> Unit,
-    onContinueSelfDiscipline: () -> Boolean,
-    onKnowledgeChallengeRequest: ((LockPendingAction) -> Unit)?,
-    onGrowthUnlockRequest: ((LockPendingAction) -> Unit)?,
-    onAllowlistClick: () -> Unit
+    isChatEnabled: Boolean,
+    onChatClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    var selectedPauseMinutes by remember(state.action.kind) {
-        mutableIntStateOf(state.action.pauseMinutes ?: 1)
-    }
-    var continueSelfDisciplineSubmitted by remember(state.requestId) {
-        mutableStateOf(false)
-    }
-    var showCustomPause by remember(state.action.kind) { mutableStateOf(false) }
-    var touchResponseIndex by remember { mutableIntStateOf(-1) }
-    var touchMotionIndex by remember(petProfile.stage) { mutableIntStateOf(-1) }
-    var lastPetTouchElapsed by remember { mutableStateOf<Long?>(null) }
-    var touchMessage by remember { mutableStateOf<String?>(null) }
-    val petRelaxOffsetX = remember { Animatable(0f) }
-    val petRelaxOffsetY = remember { Animatable(0f) }
-    LaunchedEffect(state.eyeRelaxingActive) {
-        if (state.eyeRelaxingActive) {
-            val points = listOf(
-                Pair(-120f, -300f),
-                Pair(120f, -300f),
-                Pair(120f, -100f),
-                Pair(-120f, -100f),
-                Pair(0f, 0f)
-            )
-            points.forEach { (x, y) ->
-                launch {
-                    petRelaxOffsetX.animateTo(x, tween(3500, easing = LinearEasing))
-                }
-                petRelaxOffsetY.animateTo(y, tween(3500, easing = LinearEasing))
-            }
-            onRelaxingActiveChanged(false)
-            onChatPanelToggle(true)
-            onSendMessage("（小芽，我刚才已经认真远眺并转动眼睛放松了20秒哦~）")
-        } else {
-            petRelaxOffsetX.snapTo(0f)
-            petRelaxOffsetY.snapTo(0f)
-        }
-    }
     val animationEnabled = ValueAnimator.areAnimatorsEnabled()
-    val petScale = remember { Animatable(1f) }
-    val petRotation = remember { Animatable(0f) }
-    val petTranslationX = remember { Animatable(0f) }
-    val petBurst = remember { Animatable(0f) }
-    val animationScope = rememberCoroutineScope()
-    var petAnimationJob by remember { mutableStateOf<Job?>(null) }
-    val idleTransition = rememberInfiniteTransition(label = "锁屏宠物舞步")
-    val idleRotation = if (animationEnabled) {
-        idleTransition.animateFloat(
-            initialValue = -2.4f,
-            targetValue = 2.4f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(900),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "宠物左右摇摆"
-        ).value
-    } else {
-        0f
-    }
-    val idleScale = if (animationEnabled) {
-        idleTransition.animateFloat(
-            initialValue = 0.985f,
-            targetValue = 1.015f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(900),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "宠物节奏呼吸"
-        ).value
-    } else {
-        1f
-    }
-
-    LaunchedEffect(state.action.pauseMinutes) {
-        state.action.pauseMinutes?.let { selectedPauseMinutes = it }
-    }
-    LaunchedEffect(state.message) { touchMessage = null }
-
-    val resolvedAction = when (state.action.kind) {
-        LockPendingActionKind.PAUSE -> LockPendingAction.pause(selectedPauseMinutes)
-        LockPendingActionKind.SKIP -> LockPendingAction.Skip
-    }
-    val petSize = 62.dp
-    val contentPadding = if (layoutMode == LockCompanionLayoutMode.COMPACT) 10.dp else 14.dp
-
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val bubbleShape = remember(density) {
-        val cornerRadius = with(density) { 16.dp.toPx() }
-        val arrowHeight = with(density) { 8.dp.toPx() }
-        val arrowWidth = with(density) { 12.dp.toPx() }
-        BubbleShape(cornerRadius, arrowHeight, arrowWidth)
-    }
+    val transition = rememberInfiniteTransition(label = "lock-pet")
+    val idleRotation by transition.animateFloat(
+        initialValue = -1.2f,
+        targetValue = 1.2f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2600, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "lock-pet-rotation"
+    )
+    val idleScale by transition.animateFloat(
+        initialValue = 0.98f,
+        targetValue = 1.02f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2200, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "lock-pet-scale"
+    )
 
     Column(
-        modifier = Modifier
-            .widthIn(max = 560.dp)
-            .fillMaxWidth()
-            .padding(contentPadding),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = modifier
+            .clickable(
+                enabled = isChatEnabled,
+                role = Role.Button,
+                indication = null,
+                interactionSource = remember {
+                    androidx.compose.foundation.interaction.MutableInteractionSource()
+                }
+            ) { onChatClick() },
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // 1. 气泡式文字说明 / 聊天面板 / 眼球操倒计时（位于最上方）
-        if (state.eyeRelaxingActive) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 320.dp)
-                    .fillMaxWidth()
-                    .background(BrandColors.SurfaceRaised, bubbleShape)
-                    .border(1.dp, BrandColors.OutlineSoft, bubbleShape)
-                    .padding(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    "👁️ 20-20-20 护眼远眺中",
-                    color = BrandColors.Primary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
-                )
-                Text(
-                    "请将目光移向窗外（约6米远），\n同时用眼角余光跟随小芽转动眼球。",
-                    color = BrandColors.TextPrimary,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                    textAlign = TextAlign.Center
-                )
-                var secondsLeft by remember { mutableIntStateOf(20) }
-                LaunchedEffect(Unit) {
-                    while (secondsLeft > 0) {
-                        delay(1000)
-                        secondsLeft--
-                    }
-                }
-                Text(
-                    "剩余时间: $secondsLeft 秒",
-                    color = BrandColors.TextSecondary,
-                    fontSize = 11.sp
-                )
-            }
-        } else if (state.isChatPanelOpen) {
-            LockPetChatPanel(
-                chatHistory = state.chatHistory,
-                isWaitingResponse = state.isWaitingResponse,
-                onSendMessage = onSendMessage,
-                onCloseChat = { onChatPanelToggle(false) },
-                onEyeRelaxClick = { onRelaxingActiveChanged(true) }
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .width(280.dp)
-                    .height(130.dp)
-                    .background(BrandColors.SurfaceRaised, bubbleShape)
-                    .border(1.dp, BrandColors.OutlineSoft, bubbleShape)
-                    .clickable(enabled = isLockChatEnabled) {
-                        onChatPanelToggle(true)
-                    }
-                    .padding(horizontal = 16.dp)
-            ) {
-                Text(
-                    "${petProfile.expressionMark}  ${petProfile.title}",
-                    color = BrandColors.TextSecondary,
-                    fontSize = 11.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp)
-                )
-
-                Crossfade(
-                    targetState = touchMessage ?: state.message,
-                    animationSpec = tween(if (animationEnabled) 180 else 0),
-                    label = "宠物建议切换",
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 36.dp, bottom = 26.dp)
-                ) { message ->
-                    Text(
-                        message,
-                        color = BrandColors.TextPrimary,
-                        fontSize = if (layoutMode == LockCompanionLayoutMode.COMPACT) 13.sp else 14.sp,
-                        lineHeight = if (layoutMode == LockCompanionLayoutMode.COMPACT) 17.sp else 19.sp,
-                        textAlign = TextAlign.Center,
-                        maxLines = 3
-                    )
-                }
-
-                Box(
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (state.isLoading) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(12.dp),
-                                color = BrandColors.Primary,
-                                strokeWidth = 1.5.dp
-                            )
-                            Text(
-                                LOCK_PET_LOADING_TEXT,
-                                color = BrandColors.TextSecondary,
-                                fontSize = 10.sp
-                            )
-                        }
-                    } else if (isLockChatEnabled) {
-                        Text(
-                            "点击进入多轮聊天 💬",
-                            color = BrandColors.Primary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-            }
-        }
-
-        // 2. 宠物形象（居中摆放）
-        val petInteractionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-        Box(
-            modifier = Modifier
-                .size((petSize + 14.dp).coerceAtLeast(56.dp))
-                .clickable(
-                    role = Role.Button,
-                    interactionSource = petInteractionSource,
-                    indication = null
-                ) {
-                    val (nextMotionIndex, motion) = nextPetTouchMotion(
-                        petProfile,
-                        touchMotionIndex
-                    )
-                    touchMotionIndex = nextMotionIndex
-                    if (animationEnabled) {
-                        petAnimationJob?.cancel()
-                        petAnimationJob = animationScope.launch {
-                            playPetTouchMotion(
-                                motion = motion,
-                                scale = petScale,
-                                rotation = petRotation,
-                                translationX = petTranslationX,
-                                burst = petBurst
-                            )
-                        }
-                    }
-
-                    // 动作每次触摸都响应；只有气泡文案使用 450ms 节流，避免连续闪烁。
-                    val now = SystemClock.elapsedRealtime()
-                    val touch = resolveLockPetTouch(
-                        currentResponseIndex = touchResponseIndex,
-                        lastAcceptedElapsedMillis = lastPetTouchElapsed,
-                        nowElapsedMillis = now,
-                        responses = petProfile.touchMessages
-                    )
-                    if (touch.accepted) {
-                        touchResponseIndex = touch.responseIndex
-                        lastPetTouchElapsed = now
-                        touchMessage = touch.message
-                    }
-
-                    if (state.isChatPanelOpen && !state.isWaitingResponse) {
-                        // 防止连续点击宠物产生多条 AI 对话：上一条 user 消息若已是宠物交互动作则跳过
-                        val lastUserMsg = state.chatHistory.lastOrNull { it.role == "user" }
-                        val isConsecutiveTouch = lastUserMsg != null &&
-                            lastUserMsg.content.startsWith("（") && lastUserMsg.content.endsWith("）")
-                        if (!isConsecutiveTouch) {
-                            val isTooClose = state.eyeDistanceStatus == com.example.controlfree.sensor.EyeDistanceStatus.TOO_CLOSE
-                            val autoMsg = if (isTooClose) {
-                                "（我想离近点摸摸你，你好像有点躲闪）"
-                            } else {
-                                val interactions = listOf(
-                                    "（轻轻戳了戳小芽）",
-                                    "（抚摸小芽的头，看它开心的晃脑）",
-                                    "（捏了捏小芽的叶子，小芽眨了眨眼睛）",
-                                    "（和小芽打招呼，摸了摸它）"
-                                )
-                                interactions[touchResponseIndex.coerceIn(0, interactions.size - 1)]
-                            }
-                            onSendMessage(autoMsg)
-                        }
-                    }
-                }
-                .semantics { contentDescription = "触摸 ${petProfile.stage.displayName}小芽" },
-            contentAlignment = Alignment.Center
-        ) {
+        Box(contentAlignment = Alignment.Center) {
             if (petProfile.appearanceEffect.haloLayers >= 1) {
                 Box(
-                    Modifier
-                        .size(petSize + 8.dp)
-                        .graphicsLayer {
-                            alpha = petProfile.appearanceEffect.glowAlpha *
-                                (0.8f + petBurst.value * 0.2f)
-                            scaleX = 1f + petBurst.value * 0.15f
-                            scaleY = scaleX
-                        }
-                        .background(BrandColors.Primary.copy(alpha = 0.15f), CircleShape)
+                    modifier = Modifier
+                        .size(140.dp)
+                        .background(BrandColors.Primary.copy(alpha = 0.12f), CircleShape)
                 )
             }
-            val isTooClose = state.eyeDistanceStatus == com.example.controlfree.sensor.EyeDistanceStatus.TOO_CLOSE
-            val closeScale = if (isTooClose) 0.8f else 1f
-            val closeTranslationX = if (isTooClose) (-20f).dp else 0.dp
-            val closeRotation = if (isTooClose) -10f else 0f
-
             com.example.controlfree.ui.common.GrowingPlantCanvas(
                 stage = petProfile.stage,
                 showCircleBackground = false,
                 modifier = Modifier
-                    .size(petSize.coerceAtLeast(48.dp))
-                    .offset(x = petRelaxOffsetX.value.dp, y = petRelaxOffsetY.value.dp)
+                    .size(124.dp)
                     .graphicsLayer {
-                        translationX = petTranslationX.value.dp.toPx() + closeTranslationX.toPx()
-                        rotationZ = idleRotation + petRotation.value + closeRotation
-                        scaleX = idleScale * petScale.value * closeScale
-                        scaleY = idleScale * petScale.value * closeScale
+                        rotationZ = if (animationEnabled) idleRotation else 0f
+                        scaleX = if (animationEnabled) idleScale else 1f
+                        scaleY = scaleX
                     }
             )
         }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            if (isChatEnabled) "点我和小芽聊聊" else petProfile.title,
+            color = BrandColors.TextSecondary,
+            fontSize = 11.sp,
+            textAlign = TextAlign.Center
+        )
+    }
+}
 
-        // 3. 时间按钮、调整按钮（位于宠物下方）
-        if (state.action.kind == LockPendingActionKind.PAUSE && !state.isChatPanelOpen && !state.eyeRelaxingActive) {
-            LockPauseQuickChoices(
-                selectedMinutes = selectedPauseMinutes,
-                onSelect = { minutes ->
-                    selectedPauseMinutes = minutes
-                    showCustomPause = false
-                    onPauseMinutesSelected(minutes)
-                },
-                onCustomClick = { showCustomPause = !showCustomPause }
-            )
-            if (showCustomPause) {
-                LockPauseCustomAdjuster(
-                    minutes = selectedPauseMinutes,
-                    onMinutesChange = { selectedPauseMinutes = it },
-                    onMinutesCommitted = onPauseMinutesSelected
-                )
-            }
-        }
+/**
+ * 暂停 / 跳过统一成一个底部弹窗：
+ * - 上面是宠物建议；
+ * - 暂停时选择时长；
+ * - 下面固定三个出口：用成长值解锁、百科挑战、继续自律。
+ *
+ * 不再把锁屏整页替换成"只有三个按钮"或"三个按钮 + 时长"两种形态。
+ */
+@Composable
+private fun LockInterventionDialog(
+    state: LockPetInterventionUiState,
+    isLockChatEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onContinueSelfDiscipline: () -> Boolean,
+    onGrowthUnlock: ((LockPendingAction) -> Unit)?,
+    onKnowledgeChallenge: ((LockPendingAction) -> Unit)?,
+    onOpenChat: () -> Unit
+) {
+    val isPause = state.action.kind == LockPendingActionKind.PAUSE
+    var selectedMinutes by remember(state.requestId) {
+        mutableIntStateOf(state.action.pauseMinutes ?: LOCK_PAUSE_PRESET_MINUTES.first())
+    }
+    var customMinutes by remember(state.requestId) {
+        mutableIntStateOf(state.action.pauseMinutes ?: LOCK_PAUSE_PRESET_MINUTES.first())
+    }
+    var showCustomPause by remember(state.requestId) { mutableStateOf(false) }
+    var submitted by remember(state.requestId) { mutableStateOf(false) }
+    val resolvedAction = if (isPause) {
+        LockPendingAction.pause(selectedMinutes)
+    } else {
+        LockPendingAction.Skip
+    }
 
-        // 4. 操作按钮横向排列在一行
-        if (!state.isChatPanelOpen && !state.eyeRelaxingActive) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = BrandColors.SurfaceRaised),
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 440.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                OutlinedButton(
-                    onClick = {
-                        if (onContinueSelfDiscipline()) {
-                            continueSelfDisciplineSubmitted = true
-                        }
-                    },
-                    enabled = !continueSelfDisciplineSubmitted,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, BrandColors.Outline),
-                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        if (continueSelfDisciplineSubmitted) "已提交" else LOCK_PET_CONTINUE_SELF_DISCIPLINE,
+                        if (isPause) "暂停一下" else "跳过这一轮",
+                        color = BrandColors.TextPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "关闭",
+                            tint = BrandColors.TextSecondary
+                        )
+                    }
+                }
+
+                Text(
+                    state.message.ifBlank { LOCK_PET_LOADING_TEXT },
+                    color = BrandColors.TextPrimary,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+                if (state.isLoading) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            color = BrandColors.Primary,
+                            strokeWidth = 1.5.dp
+                        )
+                        Text(
+                            LOCK_PET_LOADING_TEXT,
+                            color = BrandColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                if (isPause) {
+                    Text(
+                        "暂停多久",
+                        color = BrandColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    LockPauseQuickChoices(
+                        selectedMinutes = selectedMinutes,
+                        onSelect = { minutes ->
+                            selectedMinutes = minutes
+                            customMinutes = minutes
+                            showCustomPause = false
+                        },
+                        onCustomClick = { showCustomPause = !showCustomPause }
+                    )
+                    if (showCustomPause) {
+                        LockPauseCustomAdjuster(
+                            minutes = customMinutes,
+                            onMinutesChange = { minutes ->
+                                customMinutes = minutes
+                                selectedMinutes = minutes
+                            },
+                            onMinutesCommitted = { minutes ->
+                                customMinutes = minutes
+                                selectedMinutes = minutes
+                            }
+                        )
+                    }
+                }
+
+                if (onGrowthUnlock != null) {
+                    Button(
+                        onClick = { onGrowthUnlock(resolvedAction) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text(
+                            if (isPause) "用成长值暂停 $selectedMinutes 分钟" else "用成长值跳过",
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+                if (onKnowledgeChallenge != null) {
+                    OutlinedButton(
+                        onClick = { onKnowledgeChallenge(resolvedAction) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("百科挑战解锁", fontSize = 14.sp)
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        if (onContinueSelfDiscipline()) submitted = true
+                    },
+                    enabled = !submitted,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text(if (submitted) "已提交继续自律" else "继续自律", fontSize = 14.sp)
+                }
+                if (submitted) {
+                    Text(
+                        "本轮倒计时结束后结算，直接关闭弹窗即可回到锁屏。",
+                        color = BrandColors.Secondary,
                         fontSize = 11.sp,
-                        maxLines = 1
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
-                if (onGrowthUnlockRequest != null) {
-                    OutlinedButton(
-                        onClick = { onGrowthUnlockRequest(resolvedAction) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, BrandColors.Outline),
-                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)
+                if (isLockChatEnabled) {
+                    TextButton(
+                        onClick = onOpenChat,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
                     ) {
-                        Text("成长值解锁", fontSize = 11.sp, maxLines = 1)
-                    }
-                }
-                if (onKnowledgeChallengeRequest != null) {
-                    OutlinedButton(
-                        onClick = { onKnowledgeChallengeRequest(resolvedAction) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, BrandColors.Outline),
-                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)
-                    ) {
-                        Text("百科挑战", fontSize = 11.sp, maxLines = 1)
+                        Text("和小芽聊聊", color = BrandColors.Primary, fontSize = 13.sp)
                     }
                 }
             }
-            if (continueSelfDisciplineSubmitted) {
-                Text(
-                    "已提交继续自律；按返回键回到锁屏，本轮倒计时结束后结算",
-                    color = BrandColors.Secondary,
-                    fontSize = 11.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                )
-            }
+        }
+    }
+}
+
+@Composable
+private fun LockChatDialog(
+    chatHistory: List<com.example.controlfree.ai.AiChatMessage>,
+    isWaitingResponse: Boolean,
+    onSendMessage: (String) -> Unit,
+    onClose: () -> Unit,
+    onEyeRelax: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = BrandColors.SurfaceRaised),
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 460.dp)
+                .heightIn(max = 560.dp)
+        ) {
+            LockPetChatPanel(
+                chatHistory = chatHistory,
+                isWaitingResponse = isWaitingResponse,
+                onSendMessage = onSendMessage,
+                onCloseChat = onClose,
+                onEyeRelaxClick = onEyeRelax
+            )
         }
     }
 }
