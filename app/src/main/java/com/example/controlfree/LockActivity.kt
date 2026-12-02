@@ -1121,7 +1121,7 @@ private fun LockScreenContent(
                     beginIntervention(LockPendingAction.pause(minutes))
                 },
                 onContinueSelfDiscipline = {
-                    if (onArmSelfDiscipline()) returnToLock()
+                    onArmSelfDiscipline()
                 },
                 onKnowledgeChallengeRequest = if (knowledgeChallengeEnabled) {
                     ::beginKnowledgeChallenge
@@ -1316,7 +1316,7 @@ private fun LockStatusPanel(
     onAllowlistClick: () -> Unit,
     onQuickNoteClick: () -> Unit,
     onPauseMinutesSelected: (Int) -> Unit,
-    onContinueSelfDiscipline: () -> Unit,
+    onContinueSelfDiscipline: () -> Boolean,
     onKnowledgeChallengeRequest: ((LockPendingAction) -> Unit)?,
     onGrowthUnlockRequest: ((LockPendingAction) -> Unit)?,
     isOverlayPermissionGranted: Boolean,
@@ -1786,13 +1786,16 @@ private fun LockCompanionDock(
     onSendMessage: (String) -> Unit,
     onRelaxingActiveChanged: (Boolean) -> Unit,
     onPauseMinutesSelected: (Int) -> Unit,
-    onContinueSelfDiscipline: () -> Unit,
+    onContinueSelfDiscipline: () -> Boolean,
     onKnowledgeChallengeRequest: ((LockPendingAction) -> Unit)?,
     onGrowthUnlockRequest: ((LockPendingAction) -> Unit)?,
     onAllowlistClick: () -> Unit
 ) {
     var selectedPauseMinutes by remember(state.action.kind) {
         mutableIntStateOf(state.action.pauseMinutes ?: 1)
+    }
+    var continueSelfDisciplineSubmitted by remember(state.requestId) {
+        mutableStateOf(false)
     }
     var showCustomPause by remember(state.action.kind) { mutableStateOf(false) }
     var touchResponseIndex by remember { mutableIntStateOf(-1) }
@@ -2132,13 +2135,22 @@ private fun LockCompanionDock(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
-                    onClick = onContinueSelfDiscipline,
+                    onClick = {
+                        if (onContinueSelfDiscipline()) {
+                            continueSelfDisciplineSubmitted = true
+                        }
+                    },
+                    enabled = !continueSelfDisciplineSubmitted,
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, BrandColors.Outline),
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)
                 ) {
-                    Text(LOCK_PET_CONTINUE_SELF_DISCIPLINE, fontSize = 11.sp, maxLines = 1)
+                    Text(
+                        if (continueSelfDisciplineSubmitted) "已提交" else LOCK_PET_CONTINUE_SELF_DISCIPLINE,
+                        fontSize = 11.sp,
+                        maxLines = 1
+                    )
                 }
                 if (onGrowthUnlockRequest != null) {
                     OutlinedButton(
@@ -2162,6 +2174,15 @@ private fun LockCompanionDock(
                         Text("百科挑战", fontSize = 11.sp, maxLines = 1)
                     }
                 }
+            }
+            if (continueSelfDisciplineSubmitted) {
+                Text(
+                    "已提交继续自律；按返回键回到锁屏，本轮倒计时结束后结算",
+                    color = BrandColors.Secondary,
+                    fontSize = 11.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                )
             }
         }
     }

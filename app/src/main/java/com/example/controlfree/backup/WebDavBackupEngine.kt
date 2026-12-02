@@ -35,7 +35,11 @@ internal class WebDavBackupEngine(context: Context) {
         }
         val webDavPassword = when (val stored = passwordStore.read()) {
             is WebDavPasswordReadResult.Available -> stored.webDavPassword
-            WebDavPasswordReadResult.Missing -> return fail("请先保存 WebDAV 密码", retryable = false)
+            WebDavPasswordReadResult.Missing -> {
+                // 匿名 DAV（或只靠 IP 白名单）没有密码；只有填了用户名才必须配密码。
+                if (config.username.isEmpty()) ""
+                else return fail("请先保存 WebDAV 密码", retryable = false)
+            }
             WebDavPasswordReadResult.StorageUnavailable ->
                 return fail("系统安全存储暂不可用，密码读取失败", retryable = false)
         }
@@ -67,16 +71,22 @@ internal class WebDavBackupEngine(context: Context) {
                 }
 
                 WebDavUploadResult.Unauthorized ->
-                    fail("WebDAV 拒绝登录，请检查用户名和密码", retryable = false)
+                    fail(
+                        "WebDAV 拒绝登录（HTTP 401/403）：检查用户名和密码；若确认无误，服务器可能只接受 Digest 认证",
+                        retryable = false
+                    )
 
                 WebDavUploadResult.NetworkUnavailable ->
                     fail("网络不可用或服务器无法连接", retryable = true)
 
                 is WebDavUploadResult.Failed -> fail(
-                    message = if (result.statusCode == 0) {
-                        "服务器上没有可用目录或上传失败"
-                    } else {
-                        "WebDAV 返回 HTTP ${result.statusCode}"
+                    message = when (result.statusCode) {
+                        0 -> "上传请求失败：地址或远程目录不可用"
+                        404, 409 ->
+                            "目录不存在且自动创建失败（HTTP ${result.statusCode}），请先在 DAV 里建好目录，或把远程目录留空"
+                        301, 302, 307, 308 ->
+                            "服务器要求重定向（HTTP ${result.statusCode}），请直接填重定向后的目录"
+                        else -> "WebDAV 返回 HTTP ${result.statusCode}"
                     },
                     retryable = result.statusCode == 0 || result.statusCode in 500..599 ||
                         result.statusCode == 507 || result.statusCode == 429

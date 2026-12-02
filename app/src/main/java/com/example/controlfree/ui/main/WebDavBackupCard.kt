@@ -140,8 +140,8 @@ internal fun WebDavBackupCard(modifier: Modifier = Modifier) {
         if (isBusy) return
         if (enableAfter) enabled = true
         val config = validate() ?: return
-        if (passwordInput.isBlank() && !hasSavedPassword) {
-            message = "请先填写 WebDAV 密码"
+        if (passwordInput.isBlank() && !hasSavedPassword && config.username.isNotEmpty()) {
+            message = "填写了用户名就必须填写 WebDAV 密码"
             return
         }
         isBusy = true
@@ -189,32 +189,79 @@ internal fun WebDavBackupCard(modifier: Modifier = Modifier) {
     fun backupNow() {
         if (isBusy) return
         val config = validate() ?: return
-        if (!hasSavedPassword) {
-            message = "请先保存 WebDAV 密码"
+        if (!hasSavedPassword && passwordInput.isBlank() && config.username.isNotEmpty()) {
+            message = "填写了用户名就必须填写 WebDAV 密码"
             return
         }
-        val attemptBefore = preferences.readStatus().lastAttemptAtMillis
         isBusy = true
-        message = "已开始备份…"
+        message = "正在打包并上传…"
         scope.launch {
             try {
+                if (passwordInput.isNotBlank()) {
+                    val saved = withContext(Dispatchers.IO) { passwordStore.save(passwordInput) }
+                    if (saved == WebDavPasswordWriteResult.SAVED) {
+                        hasSavedPassword = true
+                        passwordInput = ""
+                    }
+                }
                 withContext(Dispatchers.IO) {
                     preferences.saveConfig(config)
                 }
-                WebDavBackupScheduler.backupNow(context, config.wifiOnly)
-                var latest = preferences.readStatus()
-                var waitedMillis = 0L
-                while (waitedMillis < 30_000L && latest.lastAttemptAtMillis <= attemptBefore) {
-                    delay(2_000L)
-                    waitedMillis += 2_000L
-                    latest = preferences.readStatus()
-                }
-                status = latest
-                message = latest.lastMessage.ifBlank { "备份已排队，完成后会显示结果" }
+                // 手动备份直接执行，不再经过 WorkManager，失败原因能立刻显示出来。
+                val report = com.example.controlfree.backup.WebDavBackupEngine(context)
+                    .run(ignoreEnabled = true)
+                status = preferences.readStatus()
+                message = report.message
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: RuntimeException) {
-                message = "无法启动备份"
+            } catch (_: Exception) {
+                message = "备份执行失败，请查看状态或重试"
+            } finally {
+                isBusy = false
+            }
+        }
+    }
+
+    fun testConnection() {
+        if (isBusy) return
+        val config = validate() ?: return
+        if (!hasSavedPassword && passwordInput.isBlank() && config.username.isNotEmpty()) {
+            message = "填写了用户名就必须填写 WebDAV 密码"
+            return
+        }
+        isBusy = true
+        message = "正在测试…"
+        scope.launch {
+            try {
+                val webDavPassword = when {
+                    passwordInput.isNotBlank() -> passwordInput
+                    hasSavedPassword -> when (val stored = passwordStore.read()) {
+                        is com.example.controlfree.backup.WebDavPasswordReadResult.Available ->
+                            stored.webDavPassword
+                        else -> ""
+                    }
+                    else -> ""
+                }
+                message = when (
+                    val probe = com.example.controlfree.backup.WebDavClient.probe(config, webDavPassword)
+                ) {
+                    is com.example.controlfree.backup.WebDavProbeResult.Reachable ->
+                        "地址可达（HTTP ${probe.statusCode}）"
+                    com.example.controlfree.backup.WebDavProbeResult.Unauthorized ->
+                        "认证失败（HTTP 401/403）：检查用户名、密码或认证方式"
+                    com.example.controlfree.backup.WebDavProbeResult.NetworkUnavailable ->
+                        "无法连接服务器：检查地址、端口和网络"
+                    is com.example.controlfree.backup.WebDavProbeResult.Failed ->
+                        if (probe.statusCode == 404) {
+                            "HTTP 404：远程目录不存在，把远程目录留空或先手动创建"
+                        } else {
+                            "服务器返回 HTTP ${probe.statusCode}"
+                        }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                message = "测试失败"
             } finally {
                 isBusy = false
             }
@@ -455,6 +502,11 @@ internal fun WebDavBackupCard(modifier: Modifier = Modifier) {
                     enabled = !isBusy,
                     modifier = Modifier.weight(1f).testTag("webdav_backup_now")
                 ) { Text("立即备份") }
+                OutlinedButton(
+                    onClick = ::testConnection,
+                    enabled = !isBusy,
+                    modifier = Modifier.weight(1f).testTag("webdav_backup_test")
+                ) { Text("测试") }
                 Button(
                     onClick = { save(enableAfter = true) },
                     enabled = !isBusy,
